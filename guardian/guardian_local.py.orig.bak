@@ -1,0 +1,141 @@
+"""Persistent guardian levels; native EudemonInfo supplies costs and defense.
+
+Star equipment and its special effect context remain a separate integration.
+Local progression rule: one rapport point for each credited monster defeat.
+"""
+from dataclasses import replace
+
+F = None
+LEVELS = {}
+CACHE = {}
+
+
+def startup(f, root):
+    global F, LEVELS, CACHE
+    F = f
+    LEVELS = {int(r[0]): {'defense': int(r[1]), 'rapport': int(r[2]),
+                         'material': int(r[3]), 'quantity': int(r[4])}
+              for r in f.read_cse(root / 'data/Scp/EudemonInfo.cse')
+              if len(r) >= 5 and r[0].isdigit()}
+    with f.S.state_store.connect() as db:
+        with db.cursor() as c:
+            c.execute('CREATE TABLE IF NOT EXISTS hx2_local_guardian '
+                      '(character_id INT PRIMARY KEY,level INT NOT NULL,rapport BIGINT NOT NULL) ENGINE=InnoDB')
+            c.execute('SELECT character_id,level,rapport FROM hx2_local_guardian')
+            CACHE = {cid: (level, rapport) for cid, level, rapport in c.fetchall()}
+        db.commit()
+
+
+def state():
+    return CACHE.get(F.S.character_state.character_id, (0, 0)) if F else (0, 0)
+
+
+def defense():
+    return LEVELS.get(state()[0], {}).get('defense', 0)
+
+
+def panel(base):
+    amount = defense()
+    fields = ('pdef_min', 'pdef_max', 'fire_def_min', 'fire_def_max',
+              'ice_def_min', 'ice_def_max', 'elec_def_min', 'elec_def_max',
+              'dark_def_min', 'dark_def_max')
+    return replace(base, **{k: getattr(base, k) + amount for k in fields})
+
+
+def push():
+    level, rapport = state()
+    for prop, value in ((0x436, level), (0x437, rapport)):
+        F.send(F.S.build_hero_single_property_body(prop, value), 'guardian level/rapport')
+
+
+def refresh_defenses():
+    panel = F.S.current_hero_panel_stats()
+    for frame in F.S.build_equipment_combat_property_bodies():
+        F.send(frame, 'guardian effective defenses')
+    for prop, field in enumerate(('fire_def_min', 'fire_def_max', 'ice_def_min', 'ice_def_max',
+                                 'elec_def_min', 'elec_def_max', 'dark_def_min', 'dark_def_max'), 27):
+        F.send(F.S.build_hero_single_property_body(prop, getattr(panel, field)), 'guardian elemental defenses')
+
+
+def enable():
+    cid = F.S.character_state.character_id
+    initial = LEVELS[1]['rapport']
+    with F.S.state_store.connect() as db:
+        with db.cursor() as c:
+            c.execute('INSERT IGNORE INTO hx2_local_guardian VALUES(%s,1,%s)', (cid, initial))
+            c.execute('SELECT level,rapport FROM hx2_local_guardian WHERE character_id=%s', (cid,))
+            saved = c.fetchone()
+        db.commit()
+    CACHE[cid] = saved
+    push()
+    refresh_defenses()
+
+
+def world_ready():
+    # The user requested this feature to be enabled. Do not reset existing ranks.
+    if state()[0] == 0:
+        enable()
+    else:
+        push()
+
+
+def on_kill(spawn):
+    if not getattr(spawn, 'combatant', False) or state()[0] == 0:
+        return
+    cid = F.S.character_state.character_id
+    with F.S.state_store.connect() as db:
+        with db.cursor() as c:
+            c.execute('UPDATE hx2_local_guardian SET rapport=LEAST(rapport+1,2147483647) WHERE character_id=%s', (cid,))
+            c.execute('SELECT level,rapport FROM hx2_local_guardian WHERE character_id=%s', (cid,))
+            saved = c.fetchone()
+        db.commit()
+    if saved:
+        CACHE[cid] = saved
+        F.send(F.S.build_hero_single_property_body(0x437, saved[1]), 'guardian earned rapport')
+
+
+def upgrade():
+    cid = F.S.character_state.character_id
+    level, rapport = state()
+    nxt = LEVELS.get(level + 1)
+    if not level or nxt is None:
+        raise ValueError('守护神尚未开启或已达到当前资料的最高等级')
+    if rapport < nxt['rapport']:
+        raise ValueError(f'默契不足：当前{rapport}，升到{level + 1}级需要{nxt["rapport"]}')
+
+    def commit(c):
+        c.execute('SELECT level,rapport FROM hx2_local_guardian WHERE character_id=%s FOR UPDATE', (cid,))
+        saved = c.fetchone()
+        if not saved or saved[0] != level or saved[1] < nxt['rapport']:
+            raise ValueError('守护神状态已变化，请重新打开窗口')
+        c.execute('UPDATE hx2_local_guardian SET level=%s WHERE character_id=%s', (level + 1, cid))
+        return (level + 1, saved[1])
+
+    saved = F.mounts.consume(nxt['material'], nxt['quantity'], commit)
+    CACHE[cid] = saved
+    push()
+    refresh_defenses()
+    menu()
+
+
+def menu():
+    level, rapport = state()
+    nxt = LEVELS.get(level + 1)
+    text = (f'守护神{level}级，默契{rapport}。物理防御和四系元素防御各增加{defense()}。'
+            '本地修炼规则：每击杀一只怪物增加1点默契；等级和默契实时保存。')
+    links = []
+    if nxt:
+        material = F.GOODS.get(nxt['material'], {}).get('name', str(nxt['material']))
+        text += f'升到{level + 1}级需要累计默契{nxt["rapport"]}、{material}×{nxt["quantity"]}。'
+        links.append(('升级守护神', 'LocalGuardian_Upgrade'))
+    F.dialog('守护神修炼', text, links)
+
+
+def handle(name, args):
+    if name == 'LocalGuardian_Menu':
+        menu()
+    elif name == 'LocalGuardian_Upgrade':
+        upgrade()
+    else:
+        return False
+    return True
