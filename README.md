@@ -1,6 +1,6 @@
 # 华夏2 单机桩服 · 本地外观与文案小改动整理
 
-本仓库收录本机自用单机桩服（Python 桩 + 配套客户端）上做过的三项安全可逆改动的
+本仓库收录本机自用单机桩服（Python 桩 + 配套客户端）上做过的几项安全可逆改动/排查的
 **方法、代码与备份**，便于换机复现和回滚。
 
 > 边界：这里只包含自写桩代码片段、配置改法、素材处理脚本与备份记录；**不含**游戏
@@ -20,9 +20,19 @@ hx2-stub-tweaks/
 │   ├── guardian_local.py.orig.bak     # 改动二：关闭前的原始桩代码（回滚用）
 │   ├── backup_hx2_local_guardian.csv   # 改动二：清空前的守护神等级/默契存档
 │   └── backup_hx2_local_guardian_services.csv  # 守护神技能研究存档（未删，留存）
-└── assets/
-    ├── make_transparent_tga.py        # 改动三：把 TGA 图标改成全透明的脚本
-    └── frame_swap.md                  # 改动三：头像框龙纹圈→普通双圈替换说明
+├── assets/
+│   ├── make_transparent_tga.py        # 改动三：把 TGA 图标改成全透明的脚本
+│   └── frame_swap.md                  # 改动三：头像框龙纹圈→普通双圈替换说明
+└── transform-aura/                    # 改动四：神魔变身光环/云雾 排查与对齐方法
+    ├── README.md                       # 链路定位、编号表、找帧文件方法、写回纪律、死路
+    ├── res_xor.py                      # 4B XOR 配置加解密 / roundtrip 校验
+    ├── decode_mfp.py                   # PEAK mfp 动画帧离线解码
+    ├── fsp_diff.py                     # 两个 fsp 条目清单 + SHA256 差集
+    ├── extract_fsp.py                 # 从 fsp 抽编号帧渲染网格图
+    ├── gm_req.py                       # 本地 GM socket 探针
+    ├── enum_pid.py                     # 按 PID 枚举窗口
+    ├── pw_grab.py                      # PrintWindow 直抓受保护窗口
+    └── scan_live_path.py               # 32 位宿主扫活进程内存找已加载帧
 ```
 
 ---
@@ -135,6 +145,21 @@ GM 工具、启动器、注册页的窗口标题是另外写死在服务端 py �
 自面板在屏幕上的锚点坐标、头像/名字/血条/角标的内部偏移，编译在 `WndMgr.dll` /
 `hxgame.exe` 和加密资源（`window.res`、`StatusClient.res` 等）里，**没有松盘 ini/XML**
 可改。要精确挪动只能反编译改二进制，属高风险、不易回滚，本机自用不建议硬来。
+
+---
+
+## 改动四：神魔变身光环/云雾 排查与对齐
+
+完整方法、编号表、配置链路、找帧文件方法、写回纪律与已排除死路，见
+`transform-aura/README.md`。配套可复用脚本在同目录。
+
+要点：
+- 链路：skill.res 变身技能 → StatusClient 状态（PicID/LightEffect）→ Skill_View 外观
+  （magicid/run/particle）→ magic.res 锚点循环 → Magic.fsp 内 .mfp 帧。
+- 特效帧多封在 `data\Res\Magic.fsp`（PACK 容器，BLCK 块），散盘只在 `data\Pic\RES\MAGIC\`；
+  现成查看器 PackViewer 在英雄岛工具集目录，命令行抽取用 `extract_fsp.py`。
+- 配置是 4B 轮转 XOR，改前备份、只动数值、改完重启重载；本地 parse 过 ≠ 客户端接受。
+- 已排除：我方不缺魔法帧（双方哈希一致）；SV 加密配置离线不可解；公开渠道无现成解码器/源码。
 
 ---
 
